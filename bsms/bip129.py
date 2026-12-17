@@ -97,26 +97,34 @@ class CoordinatorSession:
         return [int(num) if num != "*" else 0 for num in first.split("/") if num]
 
     def round_2(self, key_records):
+        assert len(key_records) == self.N
         assert len(set(key_records)) == self.N
         decrypted_key_records = []
+        expected_tokens = []
         if self.is_extended_encryption():
             # needs to get records in order to know which key to use
             for i, record in enumerate(key_records):
-                decrypted = decrypt(self.session_data[i][1], record)
-                decrypted_key_records.append(decrypted)
+                exp_token, key = self.session_data[i]
+                decrypted_key_records.append(decrypt(key, exp_token, record))
+                expected_tokens.append(exp_token)
         elif self.is_standard_encryption():
+            exp_token, key = self.session_data[0]
             for record in key_records:
-                decrypted = decrypt(self.session_data[0][1], record)
-                decrypted_key_records.append(decrypted)
+                decrypted_key_records.append(decrypt(key, exp_token, record))
+                expected_tokens.append(exp_token)
         else:
+            exp_token = self.session_data[0][0] if self.session_data else "00"
             decrypted_key_records = key_records
+            expected_tokens = [exp_token] * len(key_records)
         bsms_versions = set()
+        seen_secs = set()
         extended_keys = []
         nodes = []
         secs = []
         is_xpub = True
-        for record in decrypted_key_records:
+        for record, exp_token in zip(decrypted_key_records, expected_tokens):
             version, token, key_exp, description, sig = record.split("\n")
+            assert token == exp_token, "Token mismatch"
             bsms_versions.add(version)
             pub = key_exp[key_exp.find("]") + 1:]
             prefix = "tpub" if self.testnet else "xpub"
@@ -130,6 +138,8 @@ class CoordinatorSession:
                 parsed_sec = bytes.fromhex(pub)
                 secs.append(parsed_sec)
                 is_xpub = False
+            assert parsed_sec not in seen_secs, "Duplicate key"
+            seen_secs.add(parsed_sec)
             signed_data = "\n".join([version, token, key_exp, description])
             signed_digest = bitcoin_msg(signed_data)
             decoded_sig = base64.b64decode(sig)
@@ -244,7 +254,7 @@ class Signer:
 
     def round_2(self, descriptor_record):
         if self.encryption_key:
-            decrypted = decrypt(self.encryption_key, descriptor_record)
+            decrypted = decrypt(self.encryption_key, self.token, descriptor_record)
             descriptor_record = decrypted
 
         version, descriptor, path_restrictions, addr = descriptor_record.split("\n")
@@ -305,6 +315,7 @@ class Signer:
                 derived = bytes.fromhex(pub)
                 secs.append(derived)
 
+        assert len(set(secs)) == len(secs), "Duplicate key in descriptor"
         if script_type == "p2wsh":
             address = p2wsh_address(secs, M, sortedmulti=sortedmulti, testnet=self.testnet)
         else:

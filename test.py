@@ -238,9 +238,107 @@ def test_random_10_of_15():
         print("{0:50s}PASSED".format(test_random_10_of_15.__name__ + f"_{'XTN' if testnet else 'BTC'}"))
 
 
+def test_reject_duplicate_keys():
+    coordinator = CoordinatorSession(M=2, N=3, script_type="p2wsh", encryption="NO_ENCRYPTION")
+    coordinator.generate_token_key_pairs()
+    atk1 = Signer(token="00", key_description="attacker key 1")
+    atk2 = Signer(token="00", key_description="attacker key 2",
+                  master_fp=atk1.master_fp, wif=atk1.wif, pub=atk1.pub, path=atk1.path)
+    vic = Signer(token="00", key_description="victim key")
+    try:
+        coordinator.round_2([atk1.round_1(), atk2.round_1(), vic.round_1()])
+        raise AssertionError("Duplicate xpub was accepted by coordinator")
+    except AssertionError as exc:
+        assert "Duplicate key" in str(exc)
+
+    # Signer.round_2 must also reject a descriptor containing duplicate keys
+    from bsms.address import p2wsh_address
+    from bsms.bip32 import PubKeyNode
+    secs = [
+        PubKeyNode.parse(atk1.pub).derive_path([0, 0]).sec(),
+        PubKeyNode.parse(atk1.pub).derive_path([0, 0]).sec(),
+        PubKeyNode.parse(vic.pub).derive_path([0, 0]).sec(),
+    ]
+    addr = p2wsh_address(secs, 2, sortedmulti=True, testnet=False)
+    bad_desc = "BSMS 1.0\nwsh(sortedmulti(2,%s/**,%s/**,%s/**))\n/0/*,/1/*\n%s" % (
+        atk1.desc_type_key(), atk2.desc_type_key(), vic.desc_type_key(), addr
+    )
+    try:
+        vic.round_2(bad_desc)
+        raise AssertionError("Duplicate xpub was accepted by signer")
+    except AssertionError as exc:
+        assert "Duplicate key" in str(exc)
+    print("{0:50s}PASSED".format(test_reject_duplicate_keys.__name__))
+
+
+def test_reject_wrong_token():
+    coordinator = CoordinatorSession(M=2, N=2, script_type="p2wsh", encryption="NO_ENCRYPTION")
+    coordinator.generate_token_key_pairs()
+    s1 = Signer(token="00", key_description="signer 1")
+    s2 = Signer(token="deadbeef", key_description="signer 2")
+    # Build unencrypted record with wrong token but valid signature
+    import base64
+    from bsms.ecdsa import ecdsa_sign
+    from bsms.util import bitcoin_msg
+    body = "BSMS 1.0\ndeadbeef\n%s\nsigner 2" % s2.desc_type_key()
+    sig = base64.b64encode(ecdsa_sign(bitcoin_msg(body), s2.sk)).decode()
+    bad_rec = body + "\n" + sig
+    try:
+        coordinator.round_2([s1.round_1(), bad_rec])
+        raise AssertionError("Mismatched token was accepted")
+    except AssertionError as exc:
+        assert "Token mismatch" in str(exc)
+    print("{0:50s}PASSED".format(test_reject_wrong_token.__name__))
+
+
+def test_decrypt_rejects_tampered_mac_and_ciphertext():
+    from bsms.encryption import encrypt, decrypt, key_derivation_function
+    token = "a54044308ceac9b7"
+    key = key_derivation_function(token)
+    plain = "BSMS 1.0\ntest payload"
+    ct = encrypt(key, token, plain)
+    assert decrypt(key, token, ct) == plain
+
+    # Flip a ciphertext bit
+    raw = bytearray(bytes.fromhex(ct))
+    raw[32] ^= 0x01
+    try:
+        decrypt(key, token, raw.hex())
+        raise AssertionError("Tampered ciphertext was accepted")
+    except ValueError:
+        pass
+
+    # Tamper with second half of MAC (not used as IV)
+    raw = bytearray(bytes.fromhex(ct))
+    raw[16:32] = b"\x00" * 16
+    try:
+        decrypt(key, token, raw.hex())
+        raise AssertionError("Tampered MAC was accepted")
+    except ValueError:
+        pass
+
+    # Wrong token
+    try:
+        decrypt(key, "0000000000000000", ct)
+        raise AssertionError("Wrong token passed MAC check")
+    except ValueError:
+        pass
+
+    # Truncated record
+    try:
+        decrypt(key, token, "00" * 16)
+        raise AssertionError("Truncated ciphertext was accepted")
+    except ValueError:
+        pass
+    print("{0:50s}PASSED".format(test_decrypt_rejects_tampered_mac_and_ciphertext.__name__))
+
+
 if __name__ == "__main__":
     test_vector_no_encryption_pubkey()
     test_vector_no_encryption_xpub()
     test_vector_standard_encryption()
     test_vector_extended_encryption()
     test_random_10_of_15()
+    test_reject_duplicate_keys()
+    test_reject_wrong_token()
+    test_decrypt_rejects_tampered_mac_and_ciphertext()

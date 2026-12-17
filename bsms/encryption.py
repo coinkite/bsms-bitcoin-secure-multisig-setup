@@ -44,11 +44,16 @@ def aes_256_ctr_decrypt(key, iv, ciphertext):
     return plaintext
 
 
-def decrypt(key, data):
+def decrypt(key, token, data):
     record = bytes.fromhex(data)
+    if len(record) < 32:
+        raise ValueError("Invalid ciphertext length")
     mac, ciphertext = record[:32], record[32:]
     iv = mac[:16]
     decrypted = aes_256_ctr_decrypt(key, iv, ciphertext)
+    expected_mac = m_a_c(hmac_key(key), token, decrypted)
+    if not hmac.compare_digest(mac, expected_mac):
+        raise ValueError("Invalid MAC")
     return decrypted
 
 
